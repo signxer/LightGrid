@@ -1,0 +1,17 @@
+// !$*UTF8*$!
+{archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+ A0000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};
+ A0000000000000000000000D = {isa = PBXBuildFile; fileRef = A0000000000000000000000C;};
+ A0000000000000000000000E = {isa = PBXResourcesBuildPhase; files = (A0000000000000000000000D,);};
+ A00000000000000000000001 = {isa = PBXProject; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; mainGroup = A00000000000000000000003; targets = (A00000000000000000000004,); };
+ A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000005,); defaultConfigurationName = Debug;};
+ A00000000000000000000003 = {isa = PBXGroup; children = (A0000000000000000000000C,A00000000000000000000006,A00000000000000000000007,); sourceTree = "<group>";};
+ A00000000000000000000004 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000008; buildPhases = (A0000000000000000000000E,A00000000000000000000009,); name = GrayPhone; productName = GrayPhone; productReference = A00000000000000000000007; productType = "com.apple.product-type.application";};
+ A00000000000000000000005 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SWIFT_VERSION = 5.0;};};
+ A00000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>";};
+ A00000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = GrayPhone.app; sourceTree = BUILT_PRODUCTS_DIR;};
+ A00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000B,); defaultConfigurationName = Debug;};
+ A00000000000000000000009 = {isa = PBXSourcesBuildPhase; files = (A0000000000000000000000A,);};
+ A0000000000000000000000A = {isa = PBXBuildFile; fileRef = A00000000000000000000006;};
+ A0000000000000000000000B = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = GrayPhone; PRODUCT_BUNDLE_IDENTIFIER = local.lightgrid.LightGrid2601;  CODE_SIGN_STYLE = Automatic; TARGETED_DEVICE_FAMILY = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "测量电视中心色块，不保存画面"; INFOPLIST_KEY_NSLocalNetworkUsageDescription = "把色块数值发给同一局域网的 Mac"; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 3; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; INFOPLIST_KEY_CFBundleDisplayName = "光阶采样"; INFOPLIST_FILE = Local.plist;};};
+ }; rootObject = A00000000000000000000001;}

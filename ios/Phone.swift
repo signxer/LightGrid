@@ -80,20 +80,34 @@ class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDele
  func clip(_ x:Float)->Float{min(d.maxWhiteBalanceGain,max(1,x))}
  d.setWhiteBalanceModeLocked(with:AVCaptureDevice.WhiteBalanceGains(redGain:clip(g.redGain),greenGain:clip(g.greenGain),blueGain:clip(g.blueGain)),completionHandler:nil)
  d.unlockForConfiguration()
- self.msg("正在锁定，请将准星对准屏幕中心")
- let e=self.epoch
- self.q.asyncAfter(deadline:.now()+2){
- guard self.epoch==e else{return}
- do{try d.lockForConfiguration();d.focusMode = .locked;d.unlockForConfiguration()
+ self.measuring=false
+ self.focus(CGPoint(x:0.5,y:0.5))
  self.endpoint=URL(string:"http://"+host+":8765/"+pin)
- }catch{self.msg("锁焦失败")}
- }
  }catch{self.msg(error.localizedDescription)}
  }}
+ }
+ @Published var focusText="连接后自动对焦"
+ var measuring=false, settleUntil=0.0
+ func focus(_ point:CGPoint){
+ guard let d=device,!measuring,session.isRunning else{return}
+ do{
+ try d.lockForConfiguration()
+ defer{d.unlockForConfiguration()}
+ if d.isFocusPointOfInterestSupported {d.focusPointOfInterest=point}
+ if d.isFocusModeSupported(.continuousAutoFocus){d.focusMode = .continuousAutoFocus}
+ else if d.isFocusModeSupported(.autoFocus){d.focusMode = .autoFocus}
+ settleUntil=ProcessInfo.processInfo.systemUptime+0.65
+ DispatchQueue.main.async{self.focusText="正在对焦…"}
+ }catch{msg("无法启动自动对焦，请重新连接")}
  }
  func captureOutput(_ output:AVCaptureOutput,didOutput b:CMSampleBuffer,from connection:AVCaptureConnection){
  let now=ProcessInfo.processInfo.systemUptime
  guard let url=endpoint,!busy,now-last>0.18,let d=device,d.exposureMode == .custom,d.whiteBalanceMode == .locked,let im=CMSampleBufferGetImageBuffer(b) else{return}
+ if !measuring {
+ if d.isAdjustingFocus {settleUntil=now+0.35}
+ guard now>=settleUntil else{return}
+ DispatchQueue.main.async{self.focusText="自动对焦 · 轻点画面中的文字可重新对焦"}
+ }
  last=now
  CVPixelBufferLockBaseAddress(im,.readOnly);defer{CVPixelBufferUnlockBaseAddress(im,.readOnly)}
  guard let ptr=CVPixelBufferGetBaseAddress(im) else{return}
@@ -109,6 +123,20 @@ class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDele
  self.q.async{self.busy=false;guard self.epoch==e else{return}
  let status=(r as? HTTPURLResponse)?.statusCode
  let label=status==200 ? String(data:data ?? Data(),encoding:.utf8) ?? "在线" : (status==403 ? "配对码错误" : "检查 Mac 服务和本地网络权限")
+ if status==200 && label.hasPrefix("在线") && self.measuring {
+ self.measuring=false
+ self.focus(CGPoint(x:0.5,y:0.5))
+ }
+ if label.hasPrefix("光阶预检#") && !self.measuring {
+ guard !d.isAdjustingFocus,ProcessInfo.processInfo.systemUptime>=self.settleUntil else{return}
+ do{
+ try d.lockForConfiguration()
+ d.focusMode = .locked
+ d.unlockForConfiguration()
+ self.measuring=true
+ DispatchQueue.main.async{self.focusText="测量中 · 焦点已锁定"}
+ }catch{self.endpoint=nil;self.msg("锁焦失败，请重新连接");return}
+ }
  if label.hasPrefix("RAW#"){self.shoot(label,url);self.msg("精细采样中，请勿移动");return}
  if label.hasPrefix("光阶预检#"), let index=Int(label.split(separator:"#").last ?? ""), (-2...3).contains(index), self.exposureIndex != index {
  do {
@@ -148,10 +176,18 @@ struct TVGuide:View {
  }.allowsHitTesting(false)
  }
 }
-class CameraView:UIView{override class var layerClass:AnyClass{AVCaptureVideoPreviewLayer.self}}
+class CameraView:UIView{
+ weak var sensor:Sensor?
+ @objc func tap(_ gesture:UITapGestureRecognizer){
+ guard let sensor=sensor,let preview=layer as? AVCaptureVideoPreviewLayer,preview.connection != nil else{return}
+ let pos=preview.captureDevicePointConverted(fromLayerPoint:gesture.location(in:self))
+ sensor.q.async{sensor.focus(pos)}
+ }
+ override class var layerClass:AnyClass{AVCaptureVideoPreviewLayer.self}}
 struct Preview:UIViewRepresentable{
+ let sensor:Sensor
  let session:AVCaptureSession
- func makeUIView(context:Context)->CameraView{let v=CameraView();let l=v.layer as! AVCaptureVideoPreviewLayer;l.session=session;l.videoGravity = .resizeAspectFill;return v}
+ func makeUIView(context:Context)->CameraView{let v=CameraView();v.sensor=sensor;v.addGestureRecognizer(UITapGestureRecognizer(target:v,action:#selector(CameraView.tap(_:))));let l=v.layer as! AVCaptureVideoPreviewLayer;l.session=session;l.videoGravity = .resizeAspectFill;return v}
  func updateUIView(_ v:CameraView,context:Context){}
 }
 @main struct GrayPhone:App{
@@ -164,7 +200,8 @@ struct Preview:UIViewRepresentable{
  ScrollView{VStack(alignment:.leading,spacing:16){
  Text("光阶  /  03").font(.largeTitle.bold())
  Text("后置主摄  ·  自动测光  ·  仅发送测量值").font(.caption)
- Preview(session:sensor.session).aspectRatio(1.22,contentMode:.fit).overlay(TVGuide()).clipShape(RoundedRectangle(cornerRadius:20))
+ Preview(sensor:sensor,session:sensor.session).aspectRatio(1.22,contentMode:.fit).overlay(TVGuide()).clipShape(RoundedRectangle(cornerRadius:20))
+ Text(sensor.focusText).font(.footnote).foregroundStyle(.mint)
  Text("82 英寸 · 竖握手机，距屏幕"+sensor.distance).font(.headline)
  Text("镜头与屏幕中心齐平。电视超框就后退，框内留白太多就靠近。").font(.footnote).foregroundStyle(.secondary)
  Text(sensor.state).foregroundStyle(.mint)

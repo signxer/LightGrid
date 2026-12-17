@@ -12,6 +12,20 @@ pin=f'{secrets.randbelow(1000000):06}'
 buf=collections.deque(maxlen=120); lock=threading.Lock()
 peer=None;status='在线 · 请对准色块中心'
 clock=time.monotonic
+shots={}
+def raw():
+ global status
+ old=status
+ key='RAW#'+secrets.token_hex(8)
+ status=key
+ try:
+  for _ in range(60):
+   time.sleep(.05)
+   with lock:
+    if key in shots:return shots.pop(key)
+ finally:
+  with lock:
+   status=old;shots.pop(key,None)
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_POST(self):
@@ -23,6 +37,14 @@ class Handler(BaseHTTPRequestHandler):
    n=int(self.headers.get("Content-Length",0))
    if not 1<=n<=200:raise ValueError()
    v=json.loads(self.rfile.read(n))
+   rawmsg=isinstance(v,dict)
+   if rawmsg:
+    key=v.get("shot");v=v.get("v")
+    if not isinstance(v,list) or len(v)!=5 or not all(type(x) in (int,float) and 0<=x<=limit for x,limit in zip(v,[16383]*3+[20000,1])) or min(v[3:])<=0:raise ValueError()
+    with lock:
+     if not peer or peer!=self.client_address[0] or key!=status or not status.startswith("RAW#") or key in shots:raise ValueError()
+     shots[key]=v
+    self.send_response(204);self.end_headers();return
    if not isinstance(v,list) or len(v)!=5 or not all(type(x) in (int,float) and 0<=x<=limit for x,limit in zip(v,[255,255,255,20000,1])):raise ValueError()
    with lock:
     if peer and self.client_address[0]!=peer:raise ValueError()
@@ -50,6 +72,7 @@ def read():
 def stats(rows):
  if len(rows)<7 or rows[-1][0]-rows[0][0]<1:raise ValueError("手机断流或样本不足")
  a=list(zip(*(r[1] for r in rows)))
+ if any(max(v)-min(v)>0.000001 for v in a[3:]):raise ValueError("曝光尚未稳定")
  if any(max(v)-min(v)>5 for v in a[:3]):raise ValueError('画面不稳定，请固定手机，确认没有反光和弹窗')
  return [round(st.median(v),6) for v in a]
 def sample():

@@ -1,15 +1,52 @@
 import AVFoundation
 import SwiftUI
 import CoreVideo
-class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDelegate {
+class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+ var photos=AVCapturePhotoOutput()
+ var lastShot="", shotURL:URL?, shotID:Int64 = -1
+ let patterns:[OSType:[Int]]=[kCVPixelFormatType_14Bayer_GRBG:[1,0,2,1],kCVPixelFormatType_14Bayer_RGGB:[0,1,1,2],kCVPixelFormatType_14Bayer_BGGR:[2,1,1,0],kCVPixelFormatType_14Bayer_GBRG:[1,2,0,1]]
+ func shoot(_ key:String,_ url:URL){
+ guard lastShot != key,shotID == -1, let fmt=photos.availableRawPhotoPixelFormatTypes.first(where:{patterns[$0] != nil}) else{return}
+ lastShot=key
+ let settings=AVCapturePhotoSettings(rawPixelFormatType:fmt)
+ shotID=settings.uniqueID;shotURL=url
+ photos.capturePhoto(with:settings,delegate:self)
+ }
+ func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){
+ q.async {
+ guard self.shotID==photo.resolvedSettings.uniqueID else{return}
+ defer{self.shotID = -1}
+ guard error==nil,photo.isRawPhoto,let im=photo.pixelBuffer,let map=self.patterns[CVPixelBufferGetPixelFormatType(im)],let url=self.shotURL,url==self.endpoint,
+ let exif=photo.metadata["{Exif}"] as? [String:Any],let iso=(exif["ISOSpeedRatings"] as? [NSNumber])?.first,let duration=exif["ExposureTime"] as? NSNumber else{return}
+ guard CVPixelBufferLockBaseAddress(im,.readOnly) == kCVReturnSuccess else{return}
+ defer{CVPixelBufferUnlockBaseAddress(im,.readOnly)}
+ guard let ptr=CVPixelBufferGetBaseAddress(im) else{return}
+ let x=CVPixelBufferGetWidth(im)/2,y=CVPixelBufferGetHeight(im)/2
+ guard x>=64,y>=64 else{return}
+ var planes=[[Int]](repeating:[],count:3)
+ for j in y-64..<y+64 {
+ let row=ptr.advanced(by:j*CVPixelBufferGetBytesPerRow(im)).assumingMemoryBound(to:UInt16.self)
+ for i in x-64..<x+64 {planes[map[(j%2)*2+i%2]].append(Int(row[i]))}
+ }
+ let rgb=planes.map{v -> Double in
+ let a=v.sorted(),n=a.count/10
+ return Double(a[n..<(a.count-n)].reduce(0,+))/Double(a.count-2*n)
+ }
+ var req=URLRequest(url:url,timeoutInterval:2);req.httpMethod="POST"
+ req.httpBody=try? JSONSerialization.data(withJSONObject:["shot":self.lastShot,"v":rgb+[iso.doubleValue,duration.doubleValue]])
+ URLSession.shared.dataTask(with:req).resume()
+ }
+ }
+
  let session=AVCaptureSession(), q=DispatchQueue(label:"sensor")
  @Published var state="等待启动"
+ @Published var distance="约 2.5 米"
  @Published var rgb="—"
  @Published var running=false
  var exposureIndex=0
  var endpoint:URL?,device:AVCaptureDevice?,last=0.0,busy=false,epoch=0
  func msg(_ s:String){DispatchQueue.main.async{self.state=s}}
- func stop(){running=false;q.async{self.epoch+=1;self.endpoint=nil;self.session.stopRunning();self.session.inputs.forEach{self.session.removeInput($0)};self.session.outputs.forEach{self.session.removeOutput($0)};self.msg("已停止")}}
+ func stop(){running=false;q.async{self.shotID = -1;self.epoch+=1;self.endpoint=nil;self.session.stopRunning();self.session.inputs.forEach{self.session.removeInput($0)};self.session.outputs.forEach{self.session.removeOutput($0)};self.msg("已停止")}}
  func start(_ host:String,_ pin:String){
  let iso:Float=50
  let a=host.split(separator:".").compactMap{UInt8($0)}
@@ -28,7 +65,15 @@ class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDele
  guard self.session.canAddInput(input) else{self.msg("无法连接镜头");return}
  self.session.addInput(input)
  guard self.session.canAddOutput(out) else{self.msg("无法输出");return}
- self.session.addOutput(out);self.session.startRunning()
+ self.session.addOutput(out)
+ self.photos=AVCapturePhotoOutput()
+ if self.session.canAddOutput(self.photos){self.session.addOutput(self.photos)}
+ self.session.startRunning()
+ let fov=Double(d.activeFormat.videoFieldOfView)*Double.pi/180
+ if fov>0 {
+ let meters=1.815/(2*tan(fov/2)*9/16*0.86)
+ DispatchQueue.main.async{self.distance=String(format:"约 %.1f 米",meters)}
+ }
  try d.lockForConfiguration()
  d.setExposureModeCustom(duration:CMTime(value:1,timescale:60),iso:min(max(iso,d.activeFormat.minISO),d.activeFormat.maxISO),completionHandler:nil)
  let g=d.deviceWhiteBalanceGains(for:AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature:6500,tint:0))
@@ -53,10 +98,10 @@ class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDele
  CVPixelBufferLockBaseAddress(im,.readOnly);defer{CVPixelBufferUnlockBaseAddress(im,.readOnly)}
  guard let ptr=CVPixelBufferGetBaseAddress(im) else{return}
  let x=CVPixelBufferGetWidth(im)/2,y=CVPixelBufferGetHeight(im)/2,s=CVPixelBufferGetBytesPerRow(im)
- var v=[0,0,0]
+ var v=[[Int]](repeating:[],count:3)
  for j in y-20..<y+20 {let row=ptr.advanced(by:j*s).assumingMemoryBound(to:UInt8.self)
- for i in x-20..<x+20 {for k in 0..<3 {v[k]+=Int(row[4*i+2-k])}}}
- let values=v.map{Double($0)/1600}
+ for i in x-20..<x+20 {for k in 0..<3 {v[k].append(Int(row[4*i+2-k]))}}}
+ let values=v.map{Double($0.sorted()[160..<1440].reduce(0,+))/1280}
  var req=URLRequest(url:url,timeoutInterval:2);req.httpMethod="POST"
  req.httpBody=try? JSONSerialization.data(withJSONObject:values+[Double(d.iso),CMTimeGetSeconds(d.exposureDuration)])
  busy=true;let e=epoch
@@ -64,6 +109,7 @@ class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDele
  self.q.async{self.busy=false;guard self.epoch==e else{return}
  let status=(r as? HTTPURLResponse)?.statusCode
  let label=status==200 ? String(data:data ?? Data(),encoding:.utf8) ?? "在线" : (status==403 ? "配对码错误" : "检查 Mac 服务和本地网络权限")
+ if label.hasPrefix("RAW#"){self.shoot(label,url);self.msg("精细采样中，请勿移动");return}
  if label.hasPrefix("光阶预检#"), let index=Int(label.split(separator:"#").last ?? ""), (-2...3).contains(index), self.exposureIndex != index {
  do {
  try d.lockForConfiguration()
@@ -81,6 +127,27 @@ class Sensor:NSObject, ObservableObject,AVCaptureVideoDataOutputSampleBufferDele
  }}.resume()
  }
 }
+struct TVGuide:View {
+ var body:some View {
+ GeometryReader { g in
+ let width=g.size.width*0.86
+ let height=width*9/16
+ let sample=g.size.width*40/720
+ ZStack {
+ Rectangle().stroke(.white.opacity(0.78),lineWidth:1).frame(width:width,height:height)
+ ForEach(0..<4,id: \.self){i in
+ Path { p in
+ p.move(to:CGPoint(x:0,y:17));p.addLine(to:.zero);p.addLine(to:CGPoint(x:17,y:0))
+ }.stroke(.mint,style:StrokeStyle(lineWidth:3,lineCap:.round))
+ .frame(width:width,height:height).scaleEffect(x:i%2==0 ? 1 : -1,y:i<2 ? 1 : -1)
+ }
+ Rectangle().stroke(.mint,lineWidth:2).frame(width:sample,height:sample)
+ Circle().fill(.white).frame(width:3,height:3)
+ Text("电视四角贴近绿线").font(.caption.bold()).padding(.horizontal,10).padding(.vertical,4).background(.black.opacity(0.68),in:Capsule()).offset(y: -height/2-19)
+ }.shadow(color:.black.opacity(0.8),radius:2).frame(maxWidth:.infinity,maxHeight:.infinity)
+ }.allowsHitTesting(false)
+ }
+}
 class CameraView:UIView{override class var layerClass:AnyClass{AVCaptureVideoPreviewLayer.self}}
 struct Preview:UIViewRepresentable{
  let session:AVCaptureSession
@@ -95,9 +162,11 @@ struct Preview:UIViewRepresentable{
  @Environment(\.scenePhase) var phase
  var body:some Scene{WindowGroup{
  ScrollView{VStack(alignment:.leading,spacing:16){
- Text("光阶  /  02").font(.largeTitle.bold())
+ Text("光阶  /  03").font(.largeTitle.bold())
  Text("后置主摄  ·  自动测光  ·  仅发送测量值").font(.caption)
- Preview(session:sensor.session).frame(height:250).clipShape(RoundedRectangle(cornerRadius:20)).overlay(Rectangle().stroke(.mint,lineWidth:2).frame(width:28,height:28))
+ Preview(session:sensor.session).aspectRatio(1.22,contentMode:.fit).overlay(TVGuide()).clipShape(RoundedRectangle(cornerRadius:20))
+ Text("82 英寸 · 竖握手机，距屏幕"+sensor.distance).font(.headline)
+ Text("镜头与屏幕中心齐平。电视超框就后退，框内留白太多就靠近。").font(.footnote).foregroundStyle(.secondary)
  Text(sensor.state).foregroundStyle(.mint)
  Text(sensor.rgb).font(.system(.body,design:.monospaced))
  Group{TextField("Mac 局域网 IP",text:$host).keyboardType(.numbersAndPunctuation)

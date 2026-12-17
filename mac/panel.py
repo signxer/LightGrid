@@ -76,6 +76,44 @@ def meter(m):
     return v[3:]
    idx=n
  finally:t.status='已锁定 · 请勿移动'
+def fusion(rows,boost):
+ # Match equal gray patches to estimate gain, keeping both original sets.
+ a=[r.get('raw') for r in rows]
+ if not all(a) or not all(boost):return None
+ def stable(group):
+  return all(abs(v[k]/group[0][k]-1)<.025 for v in group for k in (3,4))
+ if not stable(a) or not stable(boost) or max(a[11][:3])>=16000:return None
+ gain=boost[0][3]*boost[0][4]/(a[0][3]*a[0][4])
+ if gain<1.4 or max(boost[3][:3])>=15000:return None
+ result=[]
+ for k in range(3):
+  lo=a[1][k];hi=boost[0][k]
+  x=a[4][k]-lo;y=boost[3][k]-hi
+  if min(x,y)<32 or abs(y/x/gain-1)>.18:return None
+  scale=x/y
+  values=[(v[k]-lo) for v in a]
+  for i in (1,2,3):values[i]=(boost[i-1][k]-hi)*scale
+  result.append(values)
+ return list(map(list,zip(*result)))
+def fine(m,rows,folder):
+ if not all(r.get('raw') for r in rows):return '视频采样 · RAW 不可用或数据不完整'
+ send(msg='正在提高暗部曝光并复测')
+ boost=[]
+ try:
+  for i in range(4):
+   guard();t.patch(m,i)
+   t.status='光阶预检#3'
+   v=t.sample();guard()
+   if max(v[:3])>=250:break
+   point=t.raw()
+   if not point:break
+   boost.append(point)
+ finally:t.status='已锁定 · 请勿移动'
+ merged=fusion(rows,boost) if len(boost)==4 else None
+ (folder/f'raw-{m+1}.json').write_text(json.dumps(dict(boost=boost,relative=merged)))
+ if merged is None:return 'RAW 单曝光 · 增益或灰阶重叠区未通过检查'
+ green=[round(v[1],2) for v in merged[1:5]]
+ return 'RAW 双曝光 · 扣除屏幕黑位后的绿色通道相对值 '+str(green)
 def scan(folder):
  send(progress=0,stages=['待测']*3,notes=['']*3,report=str(folder),msg='对准检查 · 保持手机静止')
  summary=['光阶   /   电视内置播放器   ·   相机相对读数 0–255','本报告不测绝对亮度或 ΔE。电视画质未改动。']
@@ -86,9 +124,10 @@ def scan(folder):
   try:
    prev,_=signal();actual='';target=['SDR','HDR10','DOLBY'][m]
    locked=meter(m)
+   use_raw=bool(t.read())
    if not m:
     w,b,r=[fetch(0,i) for i in (4,0,5)]
-    if sum(w[:3])-sum(b[:3])<75 or r[0]-max(r[1:3])<6:raise Halt('准星未落在色块内，或曝光不足。请点「显示白块」重新对准')
+    if sum(w[:3])-sum(b[:3])<75 or r[0]-max(r[1:3])<6:raise Halt('准星未落在色块内，或曝光不足。请重新对准屏幕中心')
     if max(w[:3])>=251:raise Halt('参考白已经饱和，请检查反光并重测')
    for j,i in enumerate(seq):
     send(msg=f'{t.modes[m]}   ·   第 {j+1} / 13 次采样')
@@ -99,10 +138,17 @@ def scan(folder):
      if kind!='非杜比' or actual=='DOLBY':actual=kind
      prev=line
     row=dict(patch=i if j<12 else 12,name=t.labels[i],rgb=v[:3],exposure=v[3:],verified=actual==target,signal=actual,log=line)
+    if use_raw:
+     row['raw']=t.raw()
+     use_raw=row['raw'] is not None
     records.append(row)
     with (folder/f'{m+1}.jsonl').open('a') as f:f.write(json.dumps(row,ensure_ascii=False)+'\n')
     send(progress=(m*13+j+1)/39)
-   result,note,tips=assess(m,records);stage(m,result,note)
+   result,note,tips=assess(m,records)
+   try:detail=fine(m,records,folder)
+   except ValueError:detail='暗部复测不稳定，已保留基础检测'
+   guard();tips.insert(0,detail)
+   stage(m,result,note)
    summary.extend(['',t.modes[m]+'  /  '+result,note,*tips,'色块       R       G       B']+[a['name']+'   '+'  '.join('%.1f'%k for k in a['rgb']) for a in records])
   except ValueError as e:
    stage(m,'未完成',str(e));summary.extend(['',t.modes[m],str(e)])
@@ -123,7 +169,7 @@ def job(s):
    if 'Success' not in out:raise Halt('安装失败，请检查电视安装提示')
   if 'package:' not in t.shell('pm path local.lightgrid.tv'):raise Halt('请先安装电视端')
   send(tv='已就绪')
-  if s in ['check','install']:send(msg='电视端已就绪，可以显示白块');return
+  if s in ['check','install']:send(msg='电视端已就绪，可以开始');return
   if s=='white':t.patch(0,4);send(msg='白块已显示，请将准星放在白块正中');return
   if s=='exit':
    if 'local.lightgrid.tv' in t.shell('dumpsys window | grep mCurrentFocus'):t.shell('input keyevent 4')
@@ -149,7 +195,7 @@ def main():
   if not ipaddress.ip_address(ip).is_private:raise ValueError()
   server=t.ThreadingHTTPServer((ip,8765),t.Handler)
   threading.Thread(target=server.serve_forever,daemon=True).start()
-  send(ip=ip,code=t.pin,ready=True,msg='先显示白块，再将手机准星对准中心')
+  send(ip=ip,code=t.pin,ready=True,msg='手机对准屏幕中心后点开始')
  except Exception:send(msg='请连接家庭 Wi-Fi，关闭旧版接收站后重新打开光阶')
  threading.Thread(target=listen,daemon=True).start()
  for line in sys.stdin:
